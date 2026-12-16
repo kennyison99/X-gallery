@@ -76,12 +76,14 @@ export const POST: APIRoute = async ({ request }) => {
     const cleanFileName = rawFileName.startsWith(prefix) ? rawFileName.slice(prefix.length) : rawFileName;
     const r2Key = `${cleanAuthor}/${cleanFileName}`;
 
+    // A retried crawl overwrites the same key; only count the size difference.
+    const previous = await env.BUCKET.head(r2Key);
     const fileArrayBuffer = await file.arrayBuffer();
     await env.BUCKET.put(r2Key, fileArrayBuffer, {
       httpMetadata: { contentType: contentTypeForFilename(file.name, file.type || 'image/jpeg') }
     });
 
-    await addStorageBytes(file.size);
+    await addStorageBytes(file.size - (previous?.size ?? 0));
 
     return new Response(JSON.stringify({ success: true, key: r2Key }), {
       headers: { 'Content-Type': 'application/json' }

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   extractApiKey,
-  hasCloudflareAccessAuth,
+  getVerifiedAccessJwt,
   hasSameOrigin,
   isLocalOrigin,
   isProtectedAdminRoute,
@@ -40,22 +40,13 @@ test('isProtectedAdminRoute guards admin pages, admin APIs, crawl-accounts, and 
   assert.equal(isProtectedAdminRoute('/api/storage-stats', 'POST'), true);
 });
 
-test('Cloudflare Access auth, same-origin checks, and local origin detection work as expected', () => {
+test('same-origin checks and local origin detection work as expected', () => {
   assert.equal(isLocalOrigin(new URL('http://localhost:4321/admin')), true);
   assert.equal(isLocalOrigin(new URL('https://x-gallery.example.com/admin')), false);
 
-  const reqWithJwt = new Request('https://x-gallery.example.com/admin', {
-    headers: { 'Cf-Access-Jwt-Assertion': 'eyJ...' },
-  });
-  assert.equal(hasCloudflareAccessAuth(reqWithJwt), true);
-
   const reqWithCookie = new Request('https://x-gallery.example.com/api/images/1', {
-    headers: {
-      Cookie: 'CF_Authorization=token123',
-      Origin: 'https://x-gallery.example.com',
-    },
+    headers: { Origin: 'https://x-gallery.example.com' },
   });
-  assert.equal(hasCloudflareAccessAuth(reqWithCookie), true);
   assert.equal(hasSameOrigin(reqWithCookie, new URL(reqWithCookie.url)), true);
 
   const crossOriginReq = new Request('https://x-gallery.example.com/api/images/1', {
@@ -68,6 +59,45 @@ test('Cloudflare Access auth, same-origin checks, and local origin detection wor
 
   const apiKeyReq = new Request('https://x-gallery.example.com/api/crawl-accounts?api_key=abc');
   assert.equal(extractApiKey(apiKeyReq), 'abc');
+});
+
+test('admin access requires a validly signed, unexpired Access token for this app', async () => {
+  const algorithm = { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256', modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) };
+  const signer = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
+  const attacker = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
+  const env = { ACCESS_TEAM_DOMAIN: 'team.example.com', ACCESS_AUD: 'app' };
+  const jwk = { ...await crypto.subtle.exportKey('jwk', signer.publicKey), kid: 'k1' };
+  const fetchKeys = (async () => Response.json({ keys: [jwk] })) as typeof fetch;
+  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const sign = async (claims = {}, key = signer.privateKey, alg = 'RS256') => {
+    const body = `${encode({ alg, kid: 'k1' })}.${encode({
+      iss: 'https://team.example.com', aud: ['app'], exp: Date.now() / 1000 + 60, email: '管理員@example.com', ...claims,
+    })}`;
+    const signature = await crypto.subtle.sign(algorithm.name, key, new TextEncoder().encode(body));
+    return `${body}.${Buffer.from(signature).toString('base64url')}`;
+  };
+  const check = (headers: Record<string, string>, config: object = env) => getVerifiedAccessJwt(
+    new Request('https://x-gallery.example.com/api/images/1', { headers }), config, fetchKeys,
+  );
+
+  const valid = await sign();
+  assert.equal(await check({ 'Cf-Access-Jwt-Assertion': valid }), valid);
+  assert.equal(await check({ Cookie: `a=b; CF_Authorization=${valid}` }), valid);
+  assert.equal(await check({ Cookie: `CF_Authorization=stale; __admin_session=${valid}` }), valid);
+
+  // Values that used to be accepted on presence alone.
+  assert.equal(await check({ Cookie: '__admin_session=1' }), null);
+  assert.equal(await check({ Cookie: 'CF_Authorization=token123' }), null);
+  assert.equal(await check({ 'Cf-Access-Jwt-Assertion': 'eyJ...' }), null);
+  for (const token of [
+    await sign({}, attacker.privateKey),
+    await sign({}, signer.privateKey, 'none'),
+    await sign({ aud: ['other-app'] }),
+    await sign({ iss: 'https://evil.example.com' }),
+    await sign({ exp: Date.now() / 1000 - 1 }),
+    await sign({ exp: undefined }),
+  ]) assert.equal(await check({ 'Cf-Access-Jwt-Assertion': token }), null);
+  assert.equal(await check({ 'Cf-Access-Jwt-Assertion': valid }, {}), null, 'fails closed when unconfigured');
 });
 
 test('parseByteRange handles standard, open-ended, and suffix byte ranges', () => {

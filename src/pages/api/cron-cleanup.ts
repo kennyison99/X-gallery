@@ -6,7 +6,9 @@ import { extractApiKey, verifySecret } from '../../lib/auth';
 
 /**
  * POST /api/cron-cleanup
- * Deletes posts that are still pending (published=0) and older than 3 days.
+ * Deletes posts that have been pending (published=0) for more than 3 days.
+ * created_at is the tweet date for crawled posts, so updated_at (set when a post
+ * is moved to pending) decides how long it has really been waiting.
  * Called by the Worker scheduled() handler daily, or manually with CRON_SECRET / CRAWL_API_KEY.
  *
  * Also cleans up R2 objects and decrements the storage counter.
@@ -41,6 +43,7 @@ export const POST: APIRoute = async ({ request }) => {
     const { results } = await env.DB.prepare(
       `SELECT id, r2_keys, photo_bytes, video_bytes FROM images
        WHERE published = 0 AND created_at < strftime('%Y-%m-%d %H:%M:%S', 'now', '-3 days')
+         AND COALESCE(updated_at, created_at) < strftime('%Y-%m-%d %H:%M:%S', 'now', '-3 days')
        ORDER BY id ASC
        LIMIT 100`
     ).all<{ id: number; r2_keys: string; photo_bytes?: number; video_bytes?: number }>();
@@ -76,12 +79,8 @@ export const POST: APIRoute = async ({ request }) => {
 
     // Delete R2 keys in bounded chunks
     for (let i = 0; i < allKeysToDelete.length; i += 100) {
-      const batchKeys = allKeysToDelete.slice(i, i + 100);
-      try {
-        await env.BUCKET.delete(batchKeys.length === 1 ? batchKeys[0] : batchKeys);
-      } catch (err) {
-        console.error('Failed to delete R2 key batch:', err);
-      }
+      // Let a failure abort before D1 forgets the keys; the next run retries.
+      await env.BUCKET.delete(allKeysToDelete.slice(i, i + 100));
     }
 
     // Single atomic batch: delete expired images, media_assets, and orphaned tags, and bump directory version

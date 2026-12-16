@@ -23,6 +23,7 @@ const versionString = import.meta.env.PUBLIC_BUILD_VERSION || 'vUnknown';
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://wsrv.nl" />
     <meta name="generator" content={Astro.generator} />
     
     <!-- SEO Meta tags -->
@@ -127,12 +128,33 @@ const versionString = import.meta.env.PUBLIC_BUILD_VERSION || 'vUnknown';
 
       let activeLightbox: PhotoSwipeLightbox | null = null;
 
+      // Fetch video previews only near the viewport instead of every card at once.
+      const videoPreviewObserver = new IntersectionObserver((entries) => {
+        for (const { isIntersecting, target } of entries) {
+          if (!isIntersecting) continue;
+          (target as HTMLVideoElement).preload = 'metadata';
+          videoPreviewObserver.unobserve(target);
+        }
+      }, { rootMargin: '400px 0px' });
+
+      function initVideoPreviews() {
+        document.querySelectorAll('video.gallery-video[preload="none"]').forEach((video) => videoPreviewObserver.observe(video));
+      }
+
+      function bindGalleries(lightbox: PhotoSwipeLightbox) {
+        // addEventListener ignores duplicates, so already-bound galleries are unaffected.
+        document.querySelectorAll<HTMLElement>('.image-gallery-group').forEach((gallery) => {
+          gallery.addEventListener('click', lightbox.onThumbnailsClick, false);
+        });
+      }
+
       function initPhotoSwipe() {
-        // Destroy any existing lightbox so re-init picks up newly inserted
-        // gallery elements (infinite scroll appends cards after first load).
+        initVideoPreviews();
+        // Reuse the lightbox: destroying it here would close a slide the visitor
+        // is viewing whenever infinite scroll appends another batch.
         if (activeLightbox) {
-          activeLightbox.destroy();
-          activeLightbox = null;
+          bindGalleries(activeLightbox);
+          return;
         }
 
         // Initialize PhotoSwipe Lightbox
