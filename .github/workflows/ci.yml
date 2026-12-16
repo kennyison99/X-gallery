@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # same as the import, so its FFmpeg setup is tested and the cache is shared
     timeout-minutes: 20
     env:
       CLOUDFLARE_ACCOUNT_ID: '42262e62f0ff1107d0eb78d92a94d873'
@@ -33,13 +33,7 @@ jobs:
         run: npm ci
 
       - name: Set up FFmpeg
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            # Skip recommended GPU drivers and man-db indexing; neither is needed here.
-            sudo rm -f /var/lib/man-db/auto-update
-            sudo apt-get update -qq
-            sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends ffmpeg
-          fi
+        uses: ./.github/actions/setup-ffmpeg
 
       - name: Run test suite
         run: npm test

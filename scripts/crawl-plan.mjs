@@ -4,8 +4,18 @@ import { pathToFileURL } from 'node:url';
 import { mediaIdFromUrl } from './media-items.mjs';
 
 export function splitCrawlWork(work) {
-  // ponytail: history stays serial until overlapping cross-account uploads can be coordinated.
-  if (work.some(({ account }) => account.crawl_all)) return [work];
+  const history = work.filter(({ account }) => account.crawl_all);
+  if (history.length === 0) return splitLatestWork(work, 2);
+  // Full histories take far longer, so they must not hold up routine updates.
+  // shortcut: media that two accounts both posted can be imported twice here, because a history's
+  // media is unknown until its worker reads it; coordinate the workers if duplicates show up.
+  const latest = work.filter(({ account }) => !account.crawl_all);
+  const histories = [0, 1].map((shard) => history.filter((_, index) => index % 2 === shard));
+  return [...splitLatestWork(latest, 1), ...histories].filter((shard) => shard.length > 0);
+}
+
+// Accounts that share media stay in one shard, so the second one sees it as already imported.
+function splitLatestWork(work, maxShards) {
   const parents = work.map((_, index) => index);
   const root = (index) => {
     while (parents[index] !== index) index = parents[index];
@@ -26,7 +36,7 @@ export function splitCrawlWork(work) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(entry);
   });
-  const shards = Array.from({ length: Math.min(2, groups.size) }, () => []);
+  const shards = Array.from({ length: Math.min(maxShards, groups.size) }, () => []);
   // ponytail: balance account counts; use measured costs if runtimes diverge.
   for (const group of [...groups.values()].sort((a, b) => b.length - a.length)) {
     const index = shards.length === 1 || shards[0].length <= shards[1].length ? 0 : 1;
