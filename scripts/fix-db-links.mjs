@@ -1,4 +1,4 @@
-import { ensureXtractor, extractAllMedia } from "./xtractor-lib.mjs";
+import { ensureGalleryDl, fetchMedia } from "./gallery-dl.mjs";
 
 // Load config from environment variables
 const SITE_URL = (process.env.SITE_URL ?? "http://localhost:4321").replace(/\/$/, "");
@@ -36,8 +36,7 @@ async function main() {
   console.log(`Starting DB post links repair via API endpoint...`);
   console.log(`SITE_URL: ${SITE_URL}\n`);
 
-  // Ensure the xtractor binary is present (downloads + SHA-256 verifies if missing).
-  await ensureXtractor();
+  await ensureGalleryDl();
 
   console.log("Fetching images requiring repair from site API...");
   const fetchUrl = `${SITE_URL}/api/fix-links?api_key=${encodeURIComponent(CRAWL_API_KEY)}`;
@@ -70,11 +69,11 @@ async function main() {
   for (let authorIdx = 0; authorIdx < authors.length; authorIdx++) {
     const author = authors[authorIdx];
     console.log(`\n------------------------------------------------------------`);
-    console.log(`Fetching correct tweet IDs for @${author} via xtractor...`);
+    console.log(`Fetching correct tweet IDs for @${author} via gallery-dl...`);
     try {
       // Paginate through the author's full media timeline so older tweets
       // (beyond the first page) can still be matched against rounded DB IDs.
-      const media = await extractAllMedia(author, authToken);
+      const media = await fetchMedia(`https://x.com/${author}/media`, authToken, { full: true });
       console.log(`Retrieved ${media.length} media items for @${author}.`);
 
       // Extract unique correct tweet IDs (strings) and build a Number->ID

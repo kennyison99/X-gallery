@@ -15,6 +15,11 @@
 	"triggers": {
 		"crons": ["0 5 * * *", "30 1,4,7,10,13,16,19,22 * * *"]
 	},
+	// Cloudflare Access app guarding /admin*; the Worker verifies its JWTs (neither value is secret).
+	"vars": {
+		"ACCESS_TEAM_DOMAIN": "shiny-sun-58cb.cloudflareaccess.com",
+		"ACCESS_AUD": "495fd1f4d05673bae6e0df01869102075679f9b30dc9b589d2236f9e45e82be0"
+	},
 	"ai": {
 		"binding": "AI"
 	},

@@ -2,7 +2,7 @@ import { defineMiddleware } from 'astro:middleware';
 import { env } from 'cloudflare:workers';
 import {
   extractApiKey,
-  hasCloudflareAccessAuth,
+  getVerifiedAccessJwt,
   hasSameOrigin,
   isLocalOrigin,
   isProtectedAdminRoute,
@@ -34,7 +34,8 @@ export const onRequest = defineMiddleware(async (context, next) => {
     return next();
   }
 
-  if (!hasCloudflareAccessAuth(request)) {
+  const accessJwt = await getVerifiedAccessJwt(request, env as any);
+  if (!accessJwt) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), {
       status: 401,
       headers: { 'Content-Type': 'application/json' },
@@ -51,14 +52,11 @@ export const onRequest = defineMiddleware(async (context, next) => {
 
   const response = await next();
 
-  if (
-    (url.pathname === '/admin' || url.pathname === '/admin/') &&
-    request.headers.get('Cf-Access-Jwt-Assertion')
-  ) {
+  if (url.pathname === '/admin' || url.pathname === '/admin/') {
     const headers = new Headers(response.headers);
     headers.append(
       'Set-Cookie',
-      '__admin_session=1; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200',
+      `__admin_session=${accessJwt}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=43200`,
     );
     return new Response(response.body, {
       status: response.status,

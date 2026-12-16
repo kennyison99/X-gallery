@@ -3,7 +3,7 @@ import type { APIRoute } from 'astro';
 import { normalizeAuthorHandle } from '../../../lib/admin-dashboard';
 import {
   extractApiKey,
-  hasCloudflareAccessAuth,
+  getVerifiedAccessJwt,
   hasSameOrigin,
   isLocalOrigin,
   verifySecret,
@@ -35,7 +35,7 @@ export const POST: APIRoute = async ({ request }) => {
         headers: { 'Content-Type': 'application/json' },
       });
     }
-  } else if (!isLocalOrigin(url) && !(hasCloudflareAccessAuth(request) && hasSameOrigin(request, url))) {
+  } else if (!isLocalOrigin(url) && !(hasSameOrigin(request, url) && await getVerifiedAccessJwt(request, env as any))) {
     return new Response(JSON.stringify({ error: 'Unauthorized' }), {
       status: 401,
       headers: { 'Content-Type': 'application/json' },
@@ -78,6 +78,7 @@ export const POST: APIRoute = async ({ request }) => {
       const cleanAuthor = normalizeAuthorHandle(row.author).replace(/[^a-zA-Z0-9_-]/g, '_') || 'unknown';
       const oldKeys = (row.r2_keys || '').split(',').map((k: string) => k.trim()).filter(Boolean);
       const newKeys: string[] = [];
+      const movedKeys: string[] = [];
       let postChanged = false;
 
       for (const key of oldKeys) {
@@ -103,12 +104,9 @@ export const POST: APIRoute = async ({ request }) => {
                   httpMetadata: oldObj.httpMetadata,
                   customMetadata: oldObj.customMetadata,
                 });
-                await env.BUCKET.delete(key);
                 moved = true;
               }
             } else {
-              // Target already exists in R2, remove redundant old root object
-              await env.BUCKET.delete(key);
               moved = true;
             }
 
@@ -116,8 +114,12 @@ export const POST: APIRoute = async ({ request }) => {
             await env.DB.prepare(
               'UPDATE media_assets SET r2_key = ? WHERE r2_key = ?'
             ).bind(targetKey, key).run();
+            if (moved) movedKeys.push(key);
           } catch (err) {
+            // Keep pointing at the old object; a rerun retries it.
             console.error(`Error migrating R2 object "${key}" to "${targetKey}":`, err);
+            newKeys.push(key);
+            continue;
           }
         } else {
           moved = true;
@@ -134,6 +136,8 @@ export const POST: APIRoute = async ({ request }) => {
           await env.DB.prepare(
             'UPDATE images SET r2_keys = ? WHERE id = ?'
           ).bind(newKeys.join(','), row.id).run();
+          // Only drop the originals once the post references the copies.
+          if (movedKeys.length > 0) await env.BUCKET.delete(movedKeys);
         }
         migratedPostsCount++;
       }

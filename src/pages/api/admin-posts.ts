@@ -121,8 +121,8 @@ export const GET: APIRoute = async ({ url }) => {
     let remainingText = '';
     let isCritical = false;
     if (image.published === 0) {
-      const createdTime = new Date(image.created_at).getTime();
-      const expireTime = createdTime + 3 * 24 * 60 * 60 * 1000;
+      const pendingSince = new Date(image.updated_at ?? image.created_at).getTime();
+      const expireTime = pendingSince + 3 * 24 * 60 * 60 * 1000;
       const remainingMs = expireTime - Date.now();
       if (remainingMs <= 0) {
         remainingText = '即將刪除';

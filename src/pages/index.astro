@@ -175,13 +175,11 @@ const pageTitle = activeTag
           const data = await response.json();
           if (data.success) {
             likeCountSpan.textContent = data.likes;
-            if (action === 'like') {
-              if (!likedImages.includes(idNum)) likedImages.push(idNum);
-            } else {
-              const idx = likedImages.indexOf(idNum);
-              if (idx > -1) likedImages.splice(idx, 1);
-            }
-            localStorage.setItem('liked-images', JSON.stringify(likedImages));
+            // Re-read: another card may have been liked while this request was in flight.
+            const liked = new Set<number>(JSON.parse(localStorage.getItem('liked-images') || '[]'));
+            if (action === 'like') liked.add(idNum);
+            else liked.delete(idNum);
+            localStorage.setItem('liked-images', JSON.stringify([...liked]));
           } else {
             // Revert state
             if (action === 'like') {
@@ -318,8 +316,9 @@ const pageTitle = activeTag
 
         status.textContent = hasMore ? '' : '已載入全部內容';
         status.hidden = hasMore;
+        // Re-observe so a sentinel that is still in range fires again.
+        observer.disconnect();
         if (hasMore) observer.observe(sentinel);
-        else observer.disconnect();
       } catch (error) {
         console.error('Failed to load gallery batch:', error);
         retryReset = reset;

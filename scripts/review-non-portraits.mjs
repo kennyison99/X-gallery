@@ -45,7 +45,7 @@ const USE_WRANGLER = process.argv.includes('--wrangler') || (!SITE_URL && !proce
 const D1_DB_NAME = getArgValue('--db=', 'gallery-db');
 const R2_BUCKET_NAME = getArgValue('--bucket=', 'gallery-images');
 const R2_PUBLIC_URL = (getArgValue('--r2-url=', process.env.R2_PUBLIC_URL || 'https://pub-876dce7204cc44d6910a2b283a13aebe.r2.dev')).replace(/\/$/, '');
-const TYPESAFE_API_KEY = getArgValue('--typesafe-key=', process.env.TYPESAFE_API_KEY || 'apikey_29891b0d3aeac0b4bc980aa8d2730d891cb_08d634668c8ad02eec7a9cf5c30b4067f17cba13d2a6fb3c94a3d7ad6f617e86');
+const TYPESAFE_API_KEY = getArgValue('--typesafe-key=', process.env.TYPESAFE_API_KEY || '');
 const PROVIDER_ARG = getArgValue('--provider=', '');
 const IS_JEV = PROVIDER_ARG.toLowerCase() === 'jev' || MODEL_NAME.toLowerCase().includes('jev') || ENDPOINT.includes('typesafe.ai');
 

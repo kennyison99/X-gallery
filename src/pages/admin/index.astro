@@ -624,8 +624,16 @@ try {
 
     const tagsArray = data.tags.split(',').map((t: string) => t.trim()).filter(Boolean);
     tagsArray.forEach((tag: string) => {
-      const checkbox = document.querySelector(`input[name="existing_tags"][value="${tag}"]`) as HTMLInputElement | null;
-      if (checkbox) checkbox.checked = true;
+      let checkbox = document.querySelector(`input[name="existing_tags"][value="${CSS.escape(tag)}"]`) as HTMLInputElement | null;
+      if (!checkbox) {
+        // The server-rendered list is cached; saving would drop a tag it does not know yet.
+        checkbox = Object.assign(document.createElement('input'), { type: 'checkbox', name: 'existing_tags', value: tag });
+        const text = Object.assign(document.createElement('span'), { textContent: `#${tag}` });
+        const label = Object.assign(document.createElement('label'), { className: 'tag-checkbox-label' });
+        label.append(checkbox, text);
+        document.querySelector('.existing-tags-wrapper')?.append(label);
+      }
+      checkbox.checked = true;
     });
 
     if (newTagsInput) newTagsInput.value = '';
@@ -691,6 +699,7 @@ try {
       formData.append('title', titleInput?.value || '');
       formData.append('description', descInput?.value || '');
       formData.append('author', authorInput?.value || '');
+      formData.append('author_display_name', authorDisplayNameInput?.value || '');
       formData.append('author_url', authorUrlInput?.value || '');
       formData.append('post_url', postUrlInput?.value || '');
 
@@ -721,10 +730,11 @@ try {
         const data = await response.json();
         
         if (response.ok && data.success) {
-          uploadMessage.textContent = isEditMode ? '貼文修改成功！正在重新整理頁面...' : '貼文上傳成功！正在重新整理頁面...';
+          const successText = isEditMode ? '貼文修改成功！正在重新整理頁面...' : '貼文上傳成功！正在重新整理頁面...';
+          resetForm(); // also clears the message, so show it afterwards
+          uploadMessage.textContent = successText;
           uploadMessage.className = 'form-message success';
           uploadMessage.style.display = 'block';
-          resetForm();
           
           setTimeout(() => {
             window.location.reload();
@@ -1003,6 +1013,7 @@ try {
   let selectedIds = new Set<number>();
   let totalItems = 0;
   let postsLoading = false;
+  let queuedPage: number | null = null;
   let searchDebounce: ReturnType<typeof setTimeout> | null = null;
 
   let suppressNextClick = false;
@@ -1096,7 +1107,10 @@ try {
 
   async function loadPosts(page: number = 1) {
     cancelActiveDrag();
-    if (postsLoading) return;
+    if (postsLoading) {
+      queuedPage = page; // filters changed mid-request: reload once it settles
+      return;
+    }
     postsLoading = true;
     currentPage = page;
     sessionStorage.setItem('admin-current-page', String(page));
@@ -1131,8 +1145,7 @@ try {
 
       const totalPages = Math.ceil(totalItems / perPage) || 1;
       if (currentPage > totalPages) {
-        postsLoading = false;
-        loadPosts(totalPages);
+        queuedPage ??= totalPages;
         return;
       }
 
@@ -1164,6 +1177,11 @@ try {
       if (paginationInfo) paginationInfo.textContent = '載入失敗';
     } finally {
       postsLoading = false;
+      if (queuedPage !== null) {
+        const nextPage = queuedPage;
+        queuedPage = null;
+        loadPosts(nextPage);
+      }
     }
   }
 

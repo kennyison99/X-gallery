@@ -14,20 +14,15 @@ const stepBlock = (name: string) => {
   return workflow.slice(start, end < 0 ? undefined : end);
 };
 
-test('keeps archive cache run-scoped but makes xtractor binary cache stable', () => {
-  const archiveBlock = stepBlock('Cache xtractor dedup archive');
-  const binaryBlock = stepBlock('Cache xtractor binary');
-
+test('keeps the archive cache run-scoped and never restores the xtractor binary', () => {
+  const archiveBlock = stepBlock('Restore dedup archive');
   assert.match(archiveBlock, /xtractor-archive-v1-\$\{\{ github\.run_id \}\}/);
   assert.match(archiveBlock, /github\.run_attempt/);
   assert.match(archiveBlock, /actions\/cache\/restore@v4/);
-  const saveBlock = stepBlock('Save xtractor dedup archive');
+  const saveBlock = stepBlock('Save dedup archive');
   assert.match(saveBlock, /always\(\)/);
   assert.match(saveBlock, /actions\/cache\/save@v4/);
   assert.match(saveBlock, /github\.run_attempt/);
-  assert.match(
-    binaryBlock,
-    /xtractor-bin-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ steps\.xtractor_version\.outputs\.version \}\}/,
-  );
-  assert.doesNotMatch(binaryBlock, /github\.run_id/);
+  // xtractor uploads auth tokens to its author; its cached binary must stay unused.
+  assert.doesNotMatch(workflow, /xtractor-bin/);
 });

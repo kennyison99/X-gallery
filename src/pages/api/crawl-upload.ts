@@ -106,15 +106,16 @@ export const POST: APIRoute = async ({ request }) => {
       });
     }
 
-    // Check for duplicate: same author + same original filename pattern
+    // Check for duplicate: same author + same original filename pattern.
+    // published IN (0, 1) matches every row but lets SQLite seek the author index.
     let existingCheck = await env.DB.prepare(
-      'SELECT id FROM images WHERE author = ? AND instr(r2_keys, ?) > 0'
+      'SELECT id FROM images WHERE published IN (0, 1) AND author = ? AND instr(r2_keys, ?) > 0'
     ).bind(authorInput.handle, firstFileName).first();
 
     if (!existingCheck && firstFileName.includes('/')) {
       const legacyKey = firstFileName.replace('/', '_');
       existingCheck = await env.DB.prepare(
-        'SELECT id FROM images WHERE author = ? AND instr(r2_keys, ?) > 0'
+        'SELECT id FROM images WHERE published IN (0, 1) AND author = ? AND instr(r2_keys, ?) > 0'
       ).bind(authorInput.handle, legacyKey).first();
     }
 
@@ -134,9 +135,9 @@ export const POST: APIRoute = async ({ request }) => {
 
     if (existingR2KeysStr) {
       r2Keys = existingR2KeysStr.split(',').map(k => k.trim()).filter(Boolean);
-      for (const key of r2Keys) {
-        const meta = await env.BUCKET.head(key);
-        const size = meta?.size || 0;
+      const metas = await Promise.all(r2Keys.map((key) => env.BUCKET.head(key)));
+      for (const [index, key] of r2Keys.entries()) {
+        const size = metas[index]?.size || 0;
         if (isVideoKey(key)) {
           videoBytes += size;
         } else {
@@ -221,12 +222,18 @@ export const POST: APIRoute = async ({ request }) => {
     const autoTags = generateAutoTags(authorInput.handle, description);
 
     // Stage 2: Atomically publish and bump directory version, update last_crawled_at
-    await env.DB.batch([
-      ...createImageTagStatements(env.DB, Number(imageResult.id), autoTags),
-      env.DB.prepare('UPDATE images SET published = 1 WHERE id = ?').bind(imageResult?.id),
-      createBumpDirectoryVersionStmt(env.DB),
-      env.DB.prepare("UPDATE crawl_accounts SET last_crawled_at = strftime('%Y-%m-%d %H:%M:%S', 'now') WHERE lower(username) = ?").bind(authorInput.handle.toLowerCase()),
-    ]);
+    try {
+      await env.DB.batch([
+        ...createImageTagStatements(env.DB, Number(imageResult.id), autoTags),
+        env.DB.prepare('UPDATE images SET published = 1 WHERE id = ?').bind(imageResult?.id),
+        createBumpDirectoryVersionStmt(env.DB),
+        env.DB.prepare("UPDATE crawl_accounts SET last_crawled_at = strftime('%Y-%m-%d %H:%M:%S', 'now') WHERE lower(username) = ?").bind(authorInput.handle.toLowerCase()),
+      ]);
+    } catch (error) {
+      // A leftover unpublished row would make every retry skip this post_url.
+      await env.DB.prepare('DELETE FROM images WHERE id = ? AND published = 0').bind(imageResult.id).run();
+      throw error;
+    }
 
     return new Response(JSON.stringify({ 
       success: true, 

@@ -148,7 +148,7 @@ export const POST: APIRoute = async ({ request }) => {
 
     // Parse tags: clean them up
     const tags = (tagsString || '')
-      .split(/[\s,]+/)
+      .split(',') // generated tags such as "Gawr Gura" contain spaces
       .map(t => t.trim().replace(/^#/, ''))
       .filter(t => t.length > 0);
 

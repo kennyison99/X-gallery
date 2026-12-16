@@ -35,8 +35,10 @@ jobs:
       - name: Set up FFmpeg
         run: |
           if ! command -v ffmpeg >/dev/null 2>&1; then
+            # Skip recommended GPU drivers and man-db indexing; neither is needed here.
+            sudo rm -f /var/lib/man-db/auto-update
             sudo apt-get update -qq
-            sudo apt-get install -y -qq ffmpeg
+            sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends ffmpeg
           fi
 
       - name: Run test suite
