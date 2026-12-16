@@ -59,7 +59,7 @@ async function dispatchCrawlWorkflow(env: Env, now: Date): Promise<void> {
         ...githubHeaders(env.GH_PAT),
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ ref: 'main' }),
+      body: JSON.stringify({ ref: 'main', inputs: { scheduled_backup: 'true' } }),
     },
   );
   if (!response.ok) {

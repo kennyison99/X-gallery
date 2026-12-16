@@ -8,8 +8,8 @@ import { pipeline } from "node:stream/promises";
 import { pathToFileURL } from "node:url";
 import { uploadMultipartFile } from "./crawl-upload.mjs";
 import { MAX_CRAWL_FILE_BYTES, CRAWL_UPLOAD_PART_BYTES } from "../src/lib/crawl-upload-limits.mjs";
-import { ensureXtractor, runXtractor } from "./xtractor-lib.mjs";
-import { dedupeMediaItems, latestPostSignature, mediaIdFromUrl, newerThanLatest, samePostSignature } from "./media-items.mjs";
+import { ensureGalleryDl, fetchMedia } from "./gallery-dl.mjs";
+import { dedupeMediaItems, latestPostSignature, mediaIdFromUrl } from "./media-items.mjs";
 import { transcodeVideoFile, runProcess } from "./video-transcoder.mjs";
 import { splitCrawlWork } from "./crawl-plan.mjs";
 
@@ -46,24 +46,22 @@ const parsedMaxFailures = parseMaxFailedAccounts();
 const MAX_FAILED_ACCOUNTS = Number.isFinite(parsedMaxFailures) ? Math.max(0, parsedMaxFailures) : 0;
 
 // Archive: downloaded media ids plus per-account latest post signatures.
+// Keeps its old name so existing Actions caches, and with them the checkpoints, stay valid.
 const ARCHIVE_PATH = path.resolve("scripts/.xtractor-archive.json");
 
 // Crawl tuning
-const LATEST_LIMIT = 40;          // media items per "latest" run (one page)
-const ALL_PAGE_LIMIT = 100;       // media items per page when paginating --all
-const MAX_ALL_PAGES = 80;         // safety cap on --all pagination (rate-limit guard)
-const PAGE_DELAY_MS = 800;        // pause between extraction pages
+const FIRST_RUN_POSTS = 40;       // posts to import when an account has no checkpoint yet
 const ACCOUNT_DELAY_MS = 2000;    // pause between accounts (rate-limit guard)
 const DOWNLOAD_RETRIES = 2;       // extra attempts after the first failure
 const REQUEST_TIMEOUT_MS = 60_000; // fail a stalled HTTP request instead of hanging the run
-const DISCOVERY_CONCURRENCY = 3;  // latest-mode xtractor checks in parallel
+const DISCOVERY_CONCURRENCY = 3;  // latest-mode checks in parallel
+const REPORT_CONCURRENCY = 8;     // crawl-complete reports in parallel during --detect
 const PIPELINE_CONCURRENCY = 4;   // tweet groups processed in parallel
                                    // (each group: download → convert → upload)
                                    // Within a group, files run via Promise.all
                                    // (a tweet has at most 4 media, no cap needed).
-const INCLUDE_RETWEETS = true;    // match previous gallery-dl /media behaviour
 
-// Media types we accept from xtractor. photo + animated_gif are converted to
+// Media types we accept from gallery-dl. photo + animated_gif are converted to
 // WebP (animated_gif via ffmpeg); video is kept as mp4.
 const ACCEPTED_TYPES = new Set(["photo", "image", "video", "animated_gif", "gif"]);
 
@@ -165,11 +163,7 @@ async function uploadImageGroup(filePaths, username, postUrl, description, creat
   const existing = skipExistenceCheck ? null : await checkUploadExists(username, postUrl);
   if (existing) return existing;
 
-  const r2Keys = [];
-  for (const filePath of filePaths) {
-    const key = await uploadSingleFile(filePath, username);
-    r2Keys.push(key);
-  }
+  const r2Keys = await Promise.all(filePaths.map((filePath) => uploadSingleFile(filePath, username)));
 
   const formData = new FormData();
   formData.append("author", username);
@@ -238,72 +232,32 @@ function renderPipelineProgress(doneGroups, totalGroups, stats) {
   }
 }
 
-// Extract media items for one account, paginating via cursor for full history.
-// Returns a flat array of media items: { url, tweet_id, date, type, content, ... }
+// Returns { media, latest, skipped }; media items are { url, tweet_id, date, type, content, ... }.
 async function extractMediaForAccount(username, authToken, { all, previousLatest, postIds }) {
   if (postIds) {
     const media = [];
     for (const postId of postIds) {
       const postUrl = `https://x.com/${username}/status/${postId}`;
       if (await checkUploadExists(username, postUrl)) continue;
-      const response = await runXtractor(postUrl, authToken, ["--type", "all"]);
-      const items = (response.media ?? []).filter((item) => String(item.tweet_id) === postId);
+      const items = (await fetchMedia(postUrl, authToken)).filter((item) => String(item.tweet_id) === postId);
       if (items.length === 0) throw new Error(`No media returned for recovery post ${postId}`);
       media.push(...items);
     }
     return { media, latest: null, skipped: false };
   }
   const url = `https://x.com/${username}/media`;
-  // --type all returns photo + video + animated_gif so we can support videos
-  // and convert animated_gif to animated WebP.
-  const baseArgs = ["--type", "all", "--retweets", INCLUDE_RETWEETS ? "include" : "skip"];
-  const items = [];
-  let pages = 0;
-
-  const firstLimit = all ? ALL_PAGE_LIMIT : LATEST_LIMIT;
-  const firstResp = await runXtractor(url, authToken, [...baseArgs, "--limit", String(firstLimit)]);
-  const firstPageItems = firstResp.media ?? [];
-  const latest = latestPostSignature(firstPageItems);
-  if (!all && samePostSignature(latest, previousLatest)) {
-    return { media: [], latest, skipped: true };
+  if (all) {
+    const media = await fetchMedia(url, authToken, { full: true });
+    return { media, latest: latestPostSignature(media), skipped: false };
   }
-
-  if (!all) {
-    return { media: newerThanLatest(firstPageItems, previousLatest), latest, skipped: false };
-  }
-
-  items.push(...firstPageItems);
-  pages++;
-  let cursor = firstResp.cursor;
-  let completed = firstResp.completed === true || !cursor || firstPageItems.length === 0;
-  console.log(`  Extracted page ${pages}: +${firstPageItems.length} (total ${items.length})`);
-
-  while (!completed && pages < MAX_ALL_PAGES) {
-    const args = [...baseArgs, "--limit", String(ALL_PAGE_LIMIT)];
-    if (cursor) args.push("--cursor", cursor);
-
-    let resp;
-    try {
-      resp = await runXtractor(url, authToken, args);
-    } catch (err) {
-      const msg = err.message.toLowerCase();
-      if (items.length > 0 && (msg.includes("rate limit") || msg.includes("429"))) {
-        console.warn(`  Rate limit hit after ${items.length} items — keeping what we have.`);
-        break;
-      }
-      throw err;
-    }
-
-    const pageItems = resp.media ?? [];
-    items.push(...pageItems);
-    pages++;
-    const isDone = resp.completed === true || !resp.cursor || pageItems.length === 0;
-    console.log(`  Extracted page ${pages}: +${pageItems.length} (total ${items.length})`);
-    if (isDone) break;
-    cursor = resp.cursor;
-    await sleep(PAGE_DELAY_MS);
-  }
-  return { media: items, latest, skipped: false };
+  const media = await fetchMedia(url, authToken, previousLatest
+    ? { newerThan: previousLatest.postId }
+    : { maxPosts: FIRST_RUN_POSTS });
+  return {
+    media,
+    latest: latestPostSignature(media) ?? previousLatest,
+    skipped: Boolean(previousLatest) && media.length === 0,
+  };
 }
 
 function accountCrawlAll(account) {
@@ -597,7 +551,7 @@ async function processTweetGroups(groupEntries, options, onProgress) {
 // ---------------------------------------------------------------------------
 
 async function main() {
-  console.log("=== Twitter Image Crawl (xtractor engine) ===");
+  console.log("=== Twitter Image Crawl (gallery-dl engine) ===");
   console.log(`Site URL        : ${SITE_URL}`);
   console.log(`Archive         : ${ARCHIVE_PATH}`);
   console.log();
@@ -626,8 +580,8 @@ async function main() {
   }
   const work = plan?.shards[shardIndex];
   if (!work || work.some(({ account }) => accountCrawlAll(account))) {
-    const xtractor = await ensureXtractor();
-    console.log(`xtractor        : ${xtractor.version} (pipeline concurrency ${PIPELINE_CONCURRENCY})`);
+    const { version } = await ensureGalleryDl();
+    console.log(`gallery-dl      : ${version} (pipeline concurrency ${PIPELINE_CONCURRENCY})`);
   }
 
   console.log("Fetching account list…");
@@ -682,6 +636,8 @@ async function main() {
 
   if (process.argv.includes('--detect')) {
     const pending = [];
+    const reports = [];
+    let failed = 0;
     for (const account of enabledAccounts) {
       const all = accountCrawlAll(account);
       const extracted = discoveredLatest.get(account.username);
@@ -691,21 +647,31 @@ async function main() {
       }
       if (!all && extracted && !extracted.error && (extracted.skipped || extracted.media.length === 0)) {
         setAccountLatest(archive, account.username, extracted.latest);
-        await reportCrawlComplete(account.username, 'latest', 0);
+        reports.push([account.username, '']);
         continue;
       }
-      pending.push({
-        account: { ...account, crawl_all: all },
-        extracted: extracted?.error ? { error: String(extracted.error.message ?? extracted.error) } : extracted,
-      });
+      if (extracted?.error) {
+        // Nothing to download, so do not start a worker for suspended or renamed accounts.
+        const message = String(extracted.error.message ?? extracted.error);
+        failed++;
+        console.error(`  ✗ gallery-dl failed for @${account.username}: ${message}`);
+        if (process.env.GITHUB_ACTIONS) console.log(`::warning::@${account.username}: ${message.replace(/\s+/g, ' ')}`);
+        reports.push([account.username, message]);
+        continue;
+      }
+      pending.push({ account: { ...account, crawl_all: all }, extracted });
+    }
+    for (let i = 0; i < reports.length; i += REPORT_CONCURRENCY) {
+      await Promise.all(reports.slice(i, i + REPORT_CONCURRENCY)
+        .map(([username, error]) => reportCrawlComplete(username, 'latest', 0, error)));
     }
     const shards = splitCrawlWork(pending);
     fs.writeFileSync('scripts/.crawl-plan.json', JSON.stringify({ archive, shards }));
     if (process.env.GITHUB_OUTPUT) {
       const matrix = { include: shards.map((entries, shard) => ({ shard, full: entries.some(({ account }) => account.crawl_all) })) };
-      fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\ncount=${pending.length}\n`);
+      fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\ncount=${pending.length}\nfailed=${failed}\n`);
     }
-    console.log(`Detected ${pending.length} account(s) needing work; ${shards.length} worker(s).`);
+    console.log(`Detected ${pending.length} account(s) needing work, ${failed} failed; ${shards.length} worker(s).`);
     return;
   }
 
@@ -735,8 +701,8 @@ async function main() {
     let accountImagesUploaded = 0;
 
     try {
-      // 1) Extract media URLs + metadata via xtractor ---------------------
-      console.log(`Extracting media via xtractor (${crawlMode})…`);
+      // 1) Extract media URLs + metadata via gallery-dl ---------------------
+      console.log(`Extracting media via gallery-dl (${crawlMode})…`);
       const previousLatest = getAccountLatest(archive, username);
       let mediaItems = [];
       let latest = null;
@@ -759,7 +725,7 @@ async function main() {
       } catch (extErr) {
         failedAccounts++;
         failedAccountDetails.push({ username, error: extErr.message });
-        console.error(`  ✗ xtractor failed for @${username}: ${extErr.message}`);
+        console.error(`  ✗ gallery-dl failed for @${username}: ${extErr.message}`);
         await reportCrawlComplete(username, crawlMode, 0, extErr.message);
         continue;
       }
@@ -822,7 +788,7 @@ async function main() {
         groupTasks.set(tid, tasks);
       }
 
-      // Build a tweetId -> metadata lookup from the xtractor response.
+      // Build a tweetId -> metadata lookup from the gallery-dl response.
       // Pull the display name (nick) from the first media item's user/author
       // object so the card can show "By: nick@handle".
       const metaByTweetId = new Map();
@@ -880,7 +846,8 @@ async function main() {
 
     saveArchive(archive);
 
-    if (ai < enabledAccounts.length - 1) {
+    // Latest-mode media was already discovered; only full crawls call gallery-dl here.
+    if (isCrawlAll && ai < enabledAccounts.length - 1) {
       await sleep(ACCOUNT_DELAY_MS);
     }
     console.log();

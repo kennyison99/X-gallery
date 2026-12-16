@@ -23,8 +23,8 @@ pnpm-debug.log*
 # jetbrains setting folder
 .idea/
 
-# xtractor binary cache + dedup archive (used by crawl script)
-scripts/.xtractor-bin/
+# gallery-dl install + dedup archive (used by crawl script)
+scripts/.gallery-dl/
 scripts/.xtractor-archive.json
 scripts/.xtractor-archive.json.tmp
 scripts/.crawl-*
