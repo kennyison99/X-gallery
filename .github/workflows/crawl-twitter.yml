@@ -30,7 +30,7 @@ on:
         type: boolean
         default: false
 
-# Lock the whole workflow; its two shards may run together inside this lock.
+# Lock the whole workflow; its shards may run together inside this lock.
 concurrency:
   group: gallery-media-mutations
   cancel-in-progress: false
@@ -123,7 +123,7 @@ jobs:
     timeout-minutes: 180
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 3
       matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
     env:
       SITE_URL: ${{ secrets.SITE_URL }}
@@ -148,13 +148,7 @@ jobs:
           path: scripts/
 
       - name: Set up FFmpeg
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            # Skip recommended GPU drivers and man-db indexing; neither is needed here.
-            sudo rm -f /var/lib/man-db/auto-update
-            sudo apt-get update -qq
-            sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends ffmpeg
-          fi
+        uses: ./.github/actions/setup-ffmpeg
 
       - name: Crawl assigned accounts
         env:

@@ -1,0 +1,45 @@
+name: Set up FFmpeg
+description: Puts ffmpeg and ffprobe on PATH; installing the Ubuntu package takes about 30 s, restoring this copy a few.
+runs:
+  using: composite
+  steps:
+    - id: image
+      shell: bash
+      run: echo "key=ffmpeg-v1-$ImageOS-$ImageVersion-$RUNNER_ARCH" >> "$GITHUB_OUTPUT"
+
+    # Keyed by runner image, so each image update installs (and patches) FFmpeg again.
+    - id: cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ffmpeg-portable
+        key: ${{ steps.image.outputs.key }}
+
+    - if: ${{ steps.cache.outputs.cache-hit != 'true' }}
+      shell: bash
+      run: |
+        # Skip recommended GPU drivers and man-db indexing; neither is needed here.
+        sudo rm -f /var/lib/man-db/auto-update
+        sudo apt-get update -qq
+        sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends ffmpeg
+        dir="$HOME/.cache/ffmpeg-portable"
+        rm -rf "$dir"
+        mkdir -p "$dir/bin" "$dir/lib"
+        # glibc must come from the runner, because it has to match the system loader.
+        ldd /usr/bin/ffmpeg /usr/bin/ffprobe | awk '$2 == "=>" && $3 ~ /^\// { print $3 }' | sort -u \
+          | grep -vE '/lib(c|m|dl|rt|pthread|resolv)\.so' | xargs cp -Lt "$dir/lib"
+        for tool in ffmpeg ffprobe; do
+          cp "/usr/bin/$tool" "$dir/lib/$tool"
+          # Set the library path only for these tools, not for the whole job.
+          printf '#!/bin/sh\nexport LD_LIBRARY_PATH="%s"\nexec "%s" "$@"\n' "$dir/lib" "$dir/lib/$tool" > "$dir/bin/$tool"
+          chmod +x "$dir/bin/$tool"
+        done
+
+    - shell: bash
+      run: |
+        bin="$HOME/.cache/ffmpeg-portable/bin"
+        echo "$bin" >> "$GITHUB_PATH"
+        "$bin/ffprobe" -version | head -1
+        # Encode once with everything the crawler uses, so a bad copy fails here and not mid-import.
+        "$bin/ffmpeg" -v error -f lavfi -i testsrc2=duration=1 -f lavfi -i sine=duration=1 \
+          -c:v libx264 -c:a aac "$RUNNER_TEMP/ffmpeg-check.mp4"
+        "$bin/ffmpeg" -v error -i "$RUNNER_TEMP/ffmpeg-check.mp4" -frames:v 1 "$RUNNER_TEMP/ffmpeg-check.webp"

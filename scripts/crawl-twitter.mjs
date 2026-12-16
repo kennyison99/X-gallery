@@ -10,7 +10,7 @@ import { uploadMultipartFile } from "./crawl-upload.mjs";
 import { MAX_CRAWL_FILE_BYTES, CRAWL_UPLOAD_PART_BYTES } from "../src/lib/crawl-upload-limits.mjs";
 import { ensureGalleryDl, fetchMedia } from "./gallery-dl.mjs";
 import { dedupeMediaItems, latestPostSignature, mediaIdFromUrl } from "./media-items.mjs";
-import { transcodeVideoFile, runProcess } from "./video-transcoder.mjs";
+import { ConcurrencyLimiter, transcodeVideoFile, runProcess } from "./video-transcoder.mjs";
 import { splitCrawlWork } from "./crawl-plan.mjs";
 
 const execAsync = promisify(exec);
@@ -56,10 +56,11 @@ const DOWNLOAD_RETRIES = 2;       // extra attempts after the first failure
 const REQUEST_TIMEOUT_MS = 60_000; // fail a stalled HTTP request instead of hanging the run
 const DISCOVERY_CONCURRENCY = 3;  // latest-mode checks in parallel
 const REPORT_CONCURRENCY = 8;     // crawl-complete reports in parallel during --detect
-const PIPELINE_CONCURRENCY = 4;   // tweet groups processed in parallel
+const PIPELINE_CONCURRENCY = 8;   // tweet groups processed in parallel; mostly waiting on the network
                                    // (each group: download → convert → upload)
                                    // Within a group, files run via Promise.all
                                    // (a tweet has at most 4 media, no cap needed).
+const imageConversions = new ConcurrencyLimiter(os.availableParallelism()); // videos have their own limit
 
 // Media types we accept from gallery-dl. photo + animated_gif are converted to
 // WebP (animated_gif via ffmpeg); video is kept as mp4.
@@ -404,11 +405,8 @@ async function convertMediaFile(mediaPath, itemType) {
   if (ext === ".webp") return mediaPath;
 
   const webpPath = mediaPath.replace(/\.[a-zA-Z0-9]+$/, ".webp");
-  if (isGif) {
-    await runProcess("ffmpeg", ["-y", "-i", mediaPath, "-loop", "0", "-q:v", "60", webpPath], { timeoutMs: 60_000 });
-  } else {
-    await runProcess("ffmpeg", ["-y", "-i", mediaPath, "-q:v", "80", webpPath], { timeoutMs: 60_000 });
-  }
+  const options = isGif ? ["-loop", "0", "-q:v", "60"] : ["-q:v", "80"];
+  await imageConversions.run(() => runProcess("ffmpeg", ["-y", "-i", mediaPath, ...options, webpPath], { timeoutMs: 60_000 }));
   fs.unlinkSync(mediaPath);
   return webpPath;
 }
@@ -668,7 +666,7 @@ async function main() {
     const shards = splitCrawlWork(pending);
     fs.writeFileSync('scripts/.crawl-plan.json', JSON.stringify({ archive, shards }));
     if (process.env.GITHUB_OUTPUT) {
-      const matrix = { include: shards.map((entries, shard) => ({ shard, full: entries.some(({ account }) => account.crawl_all) })) };
+      const matrix = { include: shards.map((_, shard) => ({ shard })) };
       fs.appendFileSync(process.env.GITHUB_OUTPUT, `matrix=${JSON.stringify(matrix)}\ncount=${pending.length}\nfailed=${failed}\n`);
     }
     console.log(`Detected ${pending.length} account(s) needing work, ${failed} failed; ${shards.length} worker(s).`);

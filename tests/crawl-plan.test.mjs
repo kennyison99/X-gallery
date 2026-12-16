@@ -34,14 +34,16 @@ test('merges partial progress and retries without overwriting another shard or r
   assert.equal(base.__accounts.alice.latest.postId, '10');
 });
 
-test('keeps shared-media accounts together and historical work serial', () => {
+test('keeps shared-media accounts together and full histories out of their way', () => {
   const entry = (username, ids) => ({ account: { username }, extracted: { media: ids.map((id) => ({ url: `https://pbs.twimg.com/media/${id}.jpg` })) } });
   const shared = [entry('alice', ['a']), entry('bob', ['b']), entry('carol', ['a', 'b'])];
   const unrelated = entry('dave', ['d']);
   const shards = splitCrawlWork([...shared, unrelated]);
   assert.deepEqual(shards, [shared, [unrelated]]);
-  const history = { account: { username: 'history', crawl_all: true } };
-  assert.deepEqual(splitCrawlWork([...shared, history]), [[...shared, history]]);
+  const [h1, h2, h3] = ['h1', 'h2', 'h3'].map((username) => ({ account: { username, crawl_all: true } }));
+  assert.deepEqual(splitCrawlWork([h1, ...shared, h2, unrelated, h3]), [[...shared, unrelated], [h1, h3], [h2]]);
+  assert.deepEqual(splitCrawlWork([unrelated, h1]), [[unrelated], [h1]]);
+  assert.deepEqual(splitCrawlWork([h1]), [[h1]]);
 });
 
 test('failed recovery removes stale archive markers and a successful retry restores them', () => {

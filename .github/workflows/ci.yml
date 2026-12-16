@@ -33,13 +33,7 @@ jobs:
         run: npm ci
 
       - name: Set up FFmpeg
-        run: |
-          if ! command -v ffmpeg >/dev/null 2>&1; then
-            # Skip recommended GPU drivers and man-db indexing; neither is needed here.
-            sudo rm -f /var/lib/man-db/auto-update
-            sudo apt-get update -qq
-            sudo NEEDRESTART_SUSPEND=1 apt-get install -y -qq --no-install-recommends ffmpeg
-          fi
+        uses: ./.github/actions/setup-ffmpeg
 
       - name: Run test suite
         run: npm test
