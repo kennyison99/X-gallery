@@ -26,3 +26,8 @@ test('keeps the archive cache run-scoped and never restores the xtractor binary'
   // xtractor uploads auth tokens to its author; its cached binary must stay unused.
   assert.doesNotMatch(workflow, /xtractor-bin/);
 });
+
+test('skips a late scheduled import that would hit the X rate limit', () => {
+  assert.match(workflow, /detect:\n    needs: gate\n    if: \$\{\{ needs\.gate\.outputs\.skip != 'true' \}\}/);
+  assert.match(workflow, /if: \$\{\{ github\.event_name == 'schedule' \}\}\n        continue-on-error: true/);
+});

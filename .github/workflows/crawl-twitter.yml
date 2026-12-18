@@ -40,7 +40,33 @@ permissions:
   contents: read
 
 jobs:
+  # GitHub often starts the schedule late, right after the Worker's backup run. X allows about
+  # 150 timeline reads per 15 minutes, so a second check that soon fails for half the accounts.
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    outputs:
+      skip: ${{ steps.recent.outputs.skip }}
+    steps:
+      - name: Skip a late scheduled run when another run just finished
+        id: recent
+        if: ${{ github.event_name == 'schedule' }}
+        continue-on-error: true # If this check breaks, import anyway.
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          recent=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/crawl-twitter.yml/runs?per_page=10" \
+            --jq "[.workflow_runs[] | select(.id != $GITHUB_RUN_ID and (.updated_at | fromdate) > now - 45 * 60)] | length")
+          if [ "$recent" -gt 0 ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::Skipped: another import ran in the last 45 minutes."
+          fi
+
   detect:
+    needs: gate
+    if: ${{ needs.gate.outputs.skip != 'true' }}
     runs-on: ubuntu-24.04
     environment: env
     timeout-minutes: 60
